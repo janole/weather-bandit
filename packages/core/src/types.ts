@@ -19,6 +19,13 @@ export interface Location
     timezone?: string;
 }
 
+/** An inclusive span of years used as the climate reference period (e.g. 1991–2020). */
+export interface ClimateBaseline
+{
+    startYear: number;
+    endYear: number;
+}
+
 /** One hour of forecast data for a single deterministic model. */
 export interface HourlyPoint
 {
@@ -167,6 +174,8 @@ export interface AnalogOutlook
     allAvgMax: number | null;
     /** Whole-target aggregate: mean all-30 rain/day (mm). */
     allAvgPrecip: number | null;
+    /** Reference period the normals and analog candidates are drawn from (absent means 1991–2020). */
+    baseline?: ClimateBaseline;
     /** True if the current-year recent data was insufficient and we fell back to all-30 only. */
     degraded: boolean;
     /** Human-readable note explaining degradation or caveats, if any. */

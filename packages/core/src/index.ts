@@ -10,6 +10,19 @@ export {
     selectAnalogs,
     similarity,
 } from "./analog.js";
+export type { ArchiveFetchOptions, ArchiveSeries } from "./archive.js";
+export {
+    ARCHIVE_BASE,
+    baselineLabel,
+    DEFAULT_ARCHIVE_TIMEOUT_MS,
+    DEFAULT_CLIMATE_BASELINE,
+    ERA5_FIRST_DATE,
+    ERA5_LATENCY_DAYS,
+    fetchArchiveDaily,
+    fetchArchiveHourly,
+    latestArchiveDate,
+    validateArchiveRange,
+} from "./archive.js";
 export {
     CLIMATE_BASELINE_END_YEAR,
     CLIMATE_BASELINE_LABEL,
@@ -37,6 +50,7 @@ export type {
     AnalogNormal,
     AnalogOutlook,
     AnalogYear,
+    ClimateBaseline,
     ClimateNormal,
     CrossValidation,
     DailySummary,
