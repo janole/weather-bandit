@@ -1,9 +1,6 @@
-import { CLIMATE_BASELINE_END_YEAR, CLIMATE_BASELINE_LABEL, CLIMATE_BASELINE_START_YEAR } from "./climate.js";
+import { type ArchiveSeries, baselineLabel, DEFAULT_CLIMATE_BASELINE, fetchArchiveDaily } from "./archive.js";
 import { geocode } from "./geocode.js";
-import type { AnalogNormal, AnalogOutlook, AnalogYear, Location } from "./types.js";
-
-/** Open-Meteo archive (ERA5 reanalysis) base URL for historical data. */
-const ARCHIVE_BASE = "https://archive-api.open-meteo.com";
+import type { AnalogNormal, AnalogOutlook, AnalogYear, ClimateBaseline, Location } from "./types.js";
 
 /** Default lookback window length in days (characterizes "so far"). */
 export const DEFAULT_LOOKBACK_DAYS = 21;
@@ -17,19 +14,10 @@ const LOOKBACK_END_BUFFER_DAYS = 3;
 /** Minimum non-null observed days required in the current year to not degrade. */
 const MIN_OBSERVED_DAYS = 10;
 
-/** Raw daily arrays from the archive (ERA5) response. */
-interface RawArchiveDaily
-{
-    time: string[];
-    temperature_2m_max?: (number | null)[];
-    temperature_2m_min?: (number | null)[];
-    precipitation_sum?: (number | null)[];
-}
+const ANALOG_VARIABLES = ["temperature_2m_max", "temperature_2m_min", "precipitation_sum"] as const;
 
-interface ArchiveResponse
-{
-    daily?: RawArchiveDaily;
-}
+/** Daily archive arrays used by the analog method. */
+type RawArchiveDaily = ArchiveSeries<(typeof ANALOG_VARIABLES)[number]>;
 
 /** One day's values for a specific year + calendar date. */
 interface DayValues
@@ -221,7 +209,7 @@ export function computeNormals(
  * every day in the span; the caller filters client-side by MM-DD). Returns
  * the raw daily arrays, or null on failure (graceful degradation).
  */
-async function fetchWindow(
+function fetchWindow(
     loc: Location,
     startYear: number,
     startMmdd: string,
@@ -229,29 +217,7 @@ async function fetchWindow(
     endMmdd: string,
 ): Promise<RawArchiveDaily | null>
 {
-    const url =
-        `${ARCHIVE_BASE}/v1/archive?latitude=${loc.latitude}&longitude=${loc.longitude}`
-        + `&start_date=${startYear}-${startMmdd}&end_date=${endYear}-${endMmdd}`
-        + "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto";
-    try
-    {
-        const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-        if (!res.ok)
-        {
-            return null;
-        }
-        const data = (await res.json()) as ArchiveResponse;
-        const daily = data.daily;
-        if (!daily || !daily.time || daily.time.length === 0)
-        {
-            return null;
-        }
-        return daily;
-    }
-    catch
-    {
-        return null;
-    }
+    return fetchArchiveDaily(loc, `${startYear}-${startMmdd}`, `${endYear}-${endMmdd}`, ANALOG_VARIABLES);
 }
 
 /** Count non-null max-temperature days in a year group. */
@@ -312,6 +278,8 @@ export interface BuildAnalogOutlookOptions
     lookbackDays?: number;
     /** Number of analog years to select (default 8). */
     top?: number;
+    /** Reference period for analog candidates and normals (default 1991–2020). */
+    baseline?: ClimateBaseline;
 }
 
 /**
@@ -330,6 +298,7 @@ export async function buildAnalogOutlook(
 {
     const lookbackDays = options.lookbackDays ?? DEFAULT_LOOKBACK_DAYS;
     const top = options.top ?? DEFAULT_ANALOG_TOP;
+    const baseline = options.baseline ?? DEFAULT_CLIMATE_BASELINE;
     const generatedAt = new Date().toISOString();
 
     let location: Location;
@@ -342,6 +311,7 @@ export async function buildAnalogOutlook(
         // Geocode failure (network/API) — degrade gracefully without a crash.
         return degradedOutlook(
             { name: city, latitude: 0, longitude: 0 },
+            baseline,
             generatedAt,
             `Could not geocode "${city}" — the geocoding API is unavailable.`,
         );
@@ -350,7 +320,7 @@ export async function buildAnalogOutlook(
     const targetDates = enumerateDates(options.from, options.to);
     if (targetDates.length === 0)
     {
-        return degradedOutlook(location, generatedAt, "Invalid target date range.");
+        return degradedOutlook(location, baseline, generatedAt, "Invalid target date range.");
     }
 
     // Lookback window: ends 3 days ago (ERA5 latency buffer), spans lookbackDays.
@@ -367,14 +337,14 @@ export async function buildAnalogOutlook(
     // 1. Fetch the lookback window for all years (baseline + current year).
     const lookbackRaw = await fetchWindow(
         location,
-        CLIMATE_BASELINE_START_YEAR,
+        baseline.startYear,
         lookbackStartMmdd,
         lookbackEndYear,
         lookbackEndMmdd,
     );
     if (!lookbackRaw)
     {
-        return degradedOutlook(location, generatedAt, "Historical lookback data unavailable from the archive API.");
+        return degradedOutlook(location, baseline, generatedAt, "Historical lookback data unavailable from the archive API.");
     }
     const lookbackByYear = groupByYear(
         lookbackRaw.time,
@@ -398,6 +368,7 @@ export async function buildAnalogOutlook(
 
     const base: AnalogOutlook = {
         location,
+        baseline,
         generatedAt,
         lookbackStart,
         lookbackEnd,
@@ -417,9 +388,9 @@ export async function buildAnalogOutlook(
         // Current-year data insufficient — fetch target for all-30 normals only.
         const targetRaw = await fetchWindow(
             location,
-            CLIMATE_BASELINE_START_YEAR,
+            baseline.startYear,
             targetStartMmdd,
-            CLIMATE_BASELINE_END_YEAR,
+            baseline.endYear,
             targetEndMmdd,
         );
         if (!targetRaw)
@@ -441,7 +412,7 @@ export async function buildAnalogOutlook(
             allAvgMax: meanOrNull(normals.map((n) => n.allMax).filter((v): v is number => v !== null)),
             allAvgPrecip: meanOrNull(normals.map((n) => n.allPrecip).filter((v): v is number => v !== null)),
             degraded: true,
-            note: `Current-year recent data insufficient (only ${observed} day(s) observed in ${currentYear}); showing the unconditional ${CLIMATE_BASELINE_LABEL} normal only.`,
+            note: `Current-year recent data insufficient (only ${observed} day(s) observed in ${currentYear}); showing the unconditional ${baselineLabel(baseline)} normal only.`,
         };
     }
 
@@ -450,7 +421,7 @@ export async function buildAnalogOutlook(
     for (const [year, group] of lookbackByYear)
     {
         const yrNum = Number.parseInt(year, 10);
-        if (year === currentYear || yrNum < CLIMATE_BASELINE_START_YEAR || yrNum > CLIMATE_BASELINE_END_YEAR)
+        if (year === currentYear || yrNum < baseline.startYear || yrNum > baseline.endYear)
         {
             continue;
         }
@@ -466,14 +437,14 @@ export async function buildAnalogOutlook(
     // 4. Fetch the target window for baseline years.
     const targetRaw = await fetchWindow(
         location,
-        CLIMATE_BASELINE_START_YEAR,
+        baseline.startYear,
         targetStartMmdd,
-        CLIMATE_BASELINE_END_YEAR,
+        baseline.endYear,
         targetEndMmdd,
     );
     if (!targetRaw)
     {
-        return degradedOutlook(location, generatedAt, "Historical target-window data unavailable from the archive API.");
+        return degradedOutlook(location, baseline, generatedAt, "Historical target-window data unavailable from the archive API.");
     }
     const targetByYear = groupByYear(
         targetRaw.time,
@@ -503,10 +474,11 @@ export async function buildAnalogOutlook(
 }
 
 /** Construct a degraded outlook with all-null analog fields and the given note. */
-function degradedOutlook(location: Location, generatedAt: string, note: string): AnalogOutlook
+function degradedOutlook(location: Location, baseline: ClimateBaseline, generatedAt: string, note: string): AnalogOutlook
 {
     return {
         location,
+        baseline,
         generatedAt,
         lookbackStart: "",
         lookbackEnd: "",
@@ -580,7 +552,7 @@ export function renderAnalogMarkdown(outlook: AnalogOutlook): string
             `Lookback: ${outlook.lookbackStart} → ${outlook.lookbackEnd} (${outlook.observedDays} day(s) observed in ${outlook.currentYear})`,
         );
     }
-    lines.push(`Baseline: ${CLIMATE_BASELINE_LABEL} ERA5`);
+    lines.push(`Baseline: ${baselineLabel(outlook.baseline ?? DEFAULT_CLIMATE_BASELINE)} ERA5`);
     lines.push("Source: [Open-Meteo](https://open-meteo.com/) archive (ERA5 reanalysis)");
     lines.push("");
 
